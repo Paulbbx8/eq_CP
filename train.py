@@ -12,26 +12,30 @@ import pdb
 
 from torch.utils.data import DataLoader
 
+
 if __name__ == "__main__":
 
     from argparse import ArgumentParser
     parser = ArgumentParser()
     parser.add_argument("--device"        ,  type=str  , default="cpu", help="Device (cpu, gpu number)")
-    parser.add_argument("--name"          ,  type=str  , default="", help="Name of directory to store everything")
-    parser.add_argument("--lr"            ,  type=float, default=0.0001, help="Learning rate")
-    parser.add_argument("--batch-size"    ,  type=int  , default=500, help="Batch size")
+    parser.add_argument("--name"          ,  type=str  , default="/gridgroup/cms/pbarbaroux/results/", help="output directory")
+    parser.add_argument("--lr"            ,  type=float, default=0.001, help="Learning rate")
+    parser.add_argument("--batch-size"    ,  type=int  , default=1000, help="Batch size")
     parser.add_argument("--num-threads"    ,  type=int  , default=16, help="Number of threads when running in cpu")
-    parser.add_argument("--epochs"        ,  type=int  , default=200, help="Number of epochs")
+    parser.add_argument("--epochs"        ,  type=int  , default=1000, help="Number of epochs")
     parser.add_argument("--prefetch"      ,  type=str  , default=None, help="Temporary directory to prefetch data")
-    parser.add_argument("--data-format"   ,  type=str  , default='h5', help="Extension of input files")
-    parser.add_argument("--data-path"     , type=str, default="/pnfs/psi.ch/cms/trivcat/store/user/sesanche/CP_equivariant/ttbar/ntuples", help="Path of the input dataset")
-    parser.add_argument("--analysis"     , type=str, default="ttbar", help="Analysis to run, defines dataset type and neural network")
+    parser.add_argument("--data-format"   ,  type=str  , default='root', help="Extension of input files")
+    parser.add_argument("--data-path"     , type=str, default="/home/cms/pbarbaroux/eq_CP-master/2018/t2", help="Path of the input dataset")
+    parser.add_argument("--analysis"     , type=str, default="singletop_pl", help="Analysis to run, defines dataset type and neural network")
     parser.add_argument("--load-model"     , type=str, default=None, help="Analysis to run, defines dataset type and neural network")
     parser.add_argument("--noequivariant"  , type=int, default=0, help="NN type")
     parser.add_argument("--no-plot"  ,  action='store_true',  help="Skip plotting" ) 
+    parser.add_argument("--num-layers", type=int, default=9, help="Number of layers in the network")
+
 
     args = parser.parse_args()
-    max_value=0.1
+    max_value=1
+
     if args.analysis == 'ttbar':
         from data_networks_ttbar import dataset, network
     elif args.analysis == 'ttbar_ideal':
@@ -56,6 +60,14 @@ if __name__ == "__main__":
            print("no equivariant")
         else:
            from data_networks_ttbar_particle_level import network
+           print("equivariant")
+    elif args.analysis == 'singletop_pl':
+        from data_networks_singletop_particle_level import dataset
+        if bool(args.noequivariant):
+           from data_networks_singletop_particle_level import network_noeq as network
+           print("no equivariant")
+        else:
+           from data_networks_singletop_particle_level import network
            print("equivariant")
     elif args.analysis == 'ttA_pl':
         from data_networks_ttA_particle_level import dataset, network
@@ -118,7 +130,8 @@ if __name__ == "__main__":
     test     =dataset( f'{data_path}/test/*.{args.data_format}', device='cpu')
 
 
-    net=network(args.device).to(args.device)
+    net=network(args.device, num_layers=args.num_layers).to(args.device)
+
 
 
     dataloader = DataLoader( training, batch_size=args.batch_size, shuffle=True) 
@@ -139,6 +152,14 @@ if __name__ == "__main__":
 
     train_loss_history=[]
     test_loss_history =[]
+
+# For early stopping
+    patience = 30                
+    patience_counter = 0          
+    best_test_loss = float('inf') 
+    stopped_epoch = args.epochs  
+#
+
     for ep in range(args.epochs):
         print("Epoch", ep)
         loop=tqdm( dataloader)
@@ -146,9 +167,6 @@ if __name__ == "__main__":
         for ibatch, (weight, control, input_vars) in enumerate(loop):
             optimizer.zero_grad()
             score=net( input_vars )
-            # plt.hist( score.numpy(force=True), bins=50)
-            # plt.savefig( f'score_batch_{ibatch}.png')
-            # plt.clf()
             loss=loss_func( weight, score, control)
             loss_per_batch.append( loss.item() )
             loop.set_description("Batch loss: %f"%loss.item())
@@ -157,27 +175,31 @@ if __name__ == "__main__":
             
 
         with torch.no_grad():
+            
 
-            def do_end_of_era_processing( dataset, name ):
+
+
+            def do_end_of_era_processing( dataset, name, is_last = False):
                 loss=0; count=0
                 regressed = defaultdict(list)
                 truth     = defaultdict(list)
                 sm        = defaultdict(list)
-                
-                symmetry_lin_plus  = []
-                symmetry_sm_plus   = []
-                symmetry_lin_minus = []
-                symmetry_sm_minus  = []
-                
+
                 binnings  = {}
 
                 for_plot_true=torch.empty(0, device=args.device); for_plot_regress=torch.empty(0, device=args.device)
                 for weight, control, input_vars in dataset:
+
+
+                    weight = weight.to(args.device)
+                    control = control.to(args.device)
+
                     score=net(input_vars.to(args.device))
                     loss +=loss_func( weight, score, control)*weight.shape[0] # multiply bc loss gives the average
                     count+=weight.shape[0]
+                    
 
-                    if ep%5== 0 and not args.no_plot:
+                    if (ep%30== 0 or is_last) and not args.no_plot:
                         all_regressed = defaultdict(list)
                         all_truth     = defaultdict(list)
                         all_sm        = defaultdict(list)
@@ -189,10 +211,21 @@ if __name__ == "__main__":
                                 binning = np.linspace(training.var_range[var][0],training.var_range[var][1])
                             else:
                                 binning = np.linspace(-1,1,59)
-                            regressed[var].append( np.histogram( control[:,var], weights=(weight[:,0]*score[:,0]), bins=binning)[0])
-                            truth    [var].append( np.histogram( control[:,var], weights=(weight[:,1])           , bins=binning)[0])
-                            sm       [var].append( np.histogram( control[:,var], weights=(weight[:,0])           , bins=binning)[0])
+
+
+                            
+
+                            control_np = control[:,var].cpu().numpy()
+                            w_regress_np = (weight[:,0]*score[:,0]).cpu().numpy()
+                            w_truth_np = weight[:,1].cpu().numpy()
+                            w_sm_np = weight[:,0].cpu().numpy()
+                            regressed[var].append( np.histogram( control_np, weights=w_regress_np, bins=binning)[0])
+                            truth    [var].append( np.histogram( control_np, weights=w_truth_np   , bins=binning)[0])
+                            sm       [var].append( np.histogram( control_np, weights=w_sm_np      , bins=binning)[0])
                             binnings [var]=binning
+
+
+                        
 
                         bins=np.linspace(-max_value,max_value,26)
                         content,bins=np.histogram( score[:,0].cpu(), weights=(weight[:,0].cpu()*score[:,0].cpu()), bins=bins)
@@ -202,7 +235,7 @@ if __name__ == "__main__":
                         binnings [control.shape[1]]=bins
                     
 
-                if ep%5 == 0 and not args.no_plot:
+                if (ep%30== 0 or is_last) and not args.no_plot:
 
                     plots_epoch={}
                     for what in regressed:
@@ -211,27 +244,43 @@ if __name__ == "__main__":
                         all_truth    [what] = sum(truth[what])
                         all_sm       [what] = sum(sm[what])
 
-                        #norm=200/np.sum(all_sm[what])
+
                         thebinning=(binnings[what][1:]+binnings[what][:-1])/2
-                        plt.plot(thebinning, all_truth[what]*10, label='Linear x 10')# *norm
-                        plt.plot(thebinning, all_sm[what]   , label='SM')            # *norm
+                        plt.plot(thebinning, all_truth[what], label='Linear')
+                        plt.plot(thebinning, all_sm[what]   , label='SM')            
                         plt.plot([-max_value, max_value], [0,0], 'k')
                         plt.legend()
-                        plt.savefig(f'{args.name}/histogram_{name}_var_{what}_epoch_{ep}.png')
+                        plt.tight_layout()
+                        plt.xlabel('Algorithm score')
+                        plt.ylabel('Number of events')
+                        plt.title(f"Histogram {name} (Epoch {ep})")
+                        plt.savefig(f'{args.name}/histogram_{name}_var_{what}_epoch_{ep}.png', bbox_inches="tight")
                         plt.clf()
                         
                         plots_epoch[f'histogram_{name}_{what}']={}
                         plots_epoch[f'histogram_{name}_{what}']['binning']=binnings[what].tolist()
-                        plots_epoch[f'histogram_{name}_{what}']['SM']     =(all_sm[what]      ).tolist() # *norm
-                        plots_epoch[f'histogram_{name}_{what}']['linear'] =(all_truth[what]*10).tolist() # *norm
+                        plots_epoch[f'histogram_{name}_{what}']['SM']     =(all_sm[what]      ).tolist() 
+                        plots_epoch[f'histogram_{name}_{what}']['linear'] =(all_truth[what]).tolist() 
                         
 
+                       
+                        with np.errstate(divide='ignore', invalid='ignore'):
 
-                        all_regressed[what] = all_regressed[what] / all_sm[what]
-                        all_truth    [what] = all_truth[what] / all_sm[what]
+                                all_regressed[what] = np.divide(all_regressed[what], all_sm[what], 
+                                                                    out=np.zeros_like(all_regressed[what]), 
+                                                                    where=all_sm[what]!=0)
+    
+                                all_truth[what]    = np.divide(all_truth[what], all_sm[what], 
+                                                                    out=np.zeros_like(all_truth[what]), 
+                                                                    where=all_sm[what]!=0)
+                     
+
+
                         plt.plot( thebinning, all_regressed[what], label='Regressed')
                         plt.plot( thebinning, all_truth[what]    , label='Truth')
-                        plt.savefig( f'{args.name}/closure_{name}_var_{what}_epoch_{ep}.png')
+                        plt.tight_layout()
+                        plt.title(f"Closure {name} (Epoch {ep})")
+                        plt.savefig( f'{args.name}/closure_{name}_var_{what}_epoch_{ep}.png', bbox_inches="tight")
                         plt.clf()
                         plots_epoch[f'closure_{name}_{what}']={}
                         plots_epoch[f'closure_{name}_{what}']['binning']=binnings[what].tolist()
@@ -243,18 +292,64 @@ if __name__ == "__main__":
 
                 return loss/count
 
-            train_loss=do_end_of_era_processing(dataloader, 'train')
-            test_loss =do_end_of_era_processing(test_loader , 'test')
-            train_loss_history.append( train_loss.detach().cpu().numpy() )
-            test_loss_history.append( test_loss.detach().cpu().numpy() )
-            print(f"Epoch {ep:03d}: Loss (train) {train_loss:.5e}, Loss (test): {test_loss:.5e}")
+
+
+# Early stopping
+
+
+
+            train_loss = do_end_of_era_processing(dataloader, 'train', is_last=False)
+            test_loss  = do_end_of_era_processing(test_loader , 'test', is_last=False)
+
+            current_train_loss = train_loss.detach().cpu().item()
+            current_test_loss = test_loss.detach().cpu().item()
+            
+            train_loss_history.append( current_train_loss )
+            test_loss_history.append( current_test_loss )
+            
+            print(f"Epoch {ep:03d}: Loss (train) {current_train_loss:.5e}, Loss (test): {current_test_loss:.5e}")
+            
+            
             torch.save( net.state_dict(), f"{args.name}/state_{ep}.pt")
             torch.save( optimizer.state_dict(), f"{args.name}/optimizer_state_{ep}.pt")
             torch.save( test_loss, f"{args.name}/testloss_{ep}.pt")
             torch.save( train_loss, f"{args.name}/trainloss_{ep}.pt")
-            plt.plot( [x+1 for x in range(ep+1)], train_loss_history, label='Train')
-            plt.plot( [x+1 for x in range(ep+1)], test_loss_history, label='Test')
+            
+
+            if current_test_loss < best_test_loss:
+                best_test_loss = current_test_loss
+                patience_counter = 0
+                torch.save(net.state_dict(), f"{args.name}/best_model_state.pt")
+                torch.save(optimizer.state_dict(), f"{args.name}/best_optimizer_state.pt")
+            else:
+                patience_counter += 1
+
+            is_last_epoch = (ep == args.epochs - 1)
+            will_stop = (patience_counter >= patience)
+
+            if (is_last_epoch or will_stop):
+                stopped_epoch = ep + 1  
+                _ = do_end_of_era_processing(dataloader, 'train', is_last=True)
+                _ = do_end_of_era_processing(test_loader , 'test', is_last=True)
+
+
+            epochs_range = [x+1 for x in range(ep+1)]
+            plt.plot( epochs_range, train_loss_history, label='Train')
+            plt.plot( epochs_range, test_loss_history, label='Test')
+            
+
             plt.legend()
+            plt.tight_layout()
             plt.yscale('log')
-            plt.savefig(f"{args.name}/training_history.png")
+            plt.xlabel('Epochs')
+            plt.ylabel('Loss')
+            plt.title(f'Training History (Stopped at Epoch {stopped_epoch})')
+            plt.savefig(f"{args.name}/training_history.png", bbox_inches="tight")
             plt.clf()
+            
+
+
+            if patience_counter >= patience:
+                print(f" Early Stopping : no ameliorations on test Loss since {patience} epochs. The training stops at epoch {ep}")
+                break
+
