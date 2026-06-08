@@ -23,8 +23,8 @@ python3 /home/cms/pbarbaroux/eq_CP-master/train.py --data-path "/home/cms/pbarba
     -   histograms :
 python3 /home/cms/pbarbaroux/eq_CP-master/A_plot_histograms.py --data-path "/home/cms/pbarbaroux/eq_CP-master/2018/t2/*.root" --name "/gridgroup/cms/pbarbaroux/results/histograms"
 
-    -   ROC :
-python3 /home/cms/pbarbaroux/eq_CP-master/A_plot_ROC.py --model-path "/gridgroup/cms/pbarbaroux/results/linear_BSM_xyz_topspecmass_#6_noCP/state_199.pt" --data-format "root" --output "/gridgroup/cms/pbarbaroux/results/linear_BSM_xyz_topspecmass_#6_noCP/ROC_linear_BSM_xyz_topspecmass_#6_noCP2.png" --device "cpu" --data-path "/home/cms/pbarbaroux/eq_CP-master/2018/t2/"
+    -   ROC and significance :
+python3 /home/cms/pbarbaroux/eq_CP-master/A_plot_ROC.py --model-path "/gridgroup/cms/pbarbaroux/results/linear_BSM_xyz_topspecmass_#6_noCP/best_model_state.pt" --data-format "root" --output "/gridgroup/cms/pbarbaroux/results/linear_BSM_xyz_topspecmass_#6_noCP/ROC_linear_BSM_xyz_topspecmass_#6_noCP2.png" --device "cpu" --data-path "/home/cms/pbarbaroux/eq_CP-master/2018/t2/"
 
     -   scan number of layers :
 python3 /home/cms/pbarbaroux/eq_CP-master/A_plot_loss_vs_layers.py
